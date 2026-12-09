@@ -34,3 +34,6 @@ benchmark_comia2025_isolated/BAO_CAO_DOI_CHUNG_COMIA2025.md
 benchmark_comia2025_isolated/*.json
 benchmark_comia2025_isolated/*.png
 benchmark_comia2025_isolated/dataset_manifest.csv
+benchmark_comia2025_isolated/bc_*.py
+benchmark_comia2025_isolated/day_*.py
+benchmark_comia2025_isolated/tao_*.py
