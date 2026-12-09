@@ -26,7 +26,8 @@ benchmark_comia2025_isolated/dataset_9000.npz
 benchmark_comia2025_isolated/download/
 benchmark_comia2025_isolated/ondevice_eval_900_cache.jsonl
 
-# Reference PDFs & all Word (.docx) documents
+# Reference PDFs & all Word/report documents
 papers/
 *.docx
 KHOA_HOC_EDGE_AI.md
+benchmark_comia2025_isolated/BAO_CAO_DOI_CHUNG_COMIA2025.md
