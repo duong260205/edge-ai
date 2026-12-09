@@ -21,8 +21,7 @@ docs/_deckpng/
 docs/_ei_api/
 docs/_eq_cache/
 
-# Large datasets & raw audio downloads
-benchmark_comia2025_isolated/dataset_9000.npz
+# Large raw audio downloads (324 MB dataset_9000.npz is tracked via Git LFS)
 benchmark_comia2025_isolated/download/
 benchmark_comia2025_isolated/ondevice_eval_900_cache.jsonl
 
