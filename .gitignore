@@ -20,3 +20,20 @@ docs/_deck_fig/
 docs/_deckpng/
 docs/_ei_api/
 docs/_eq_cache/
+
+# Large datasets & raw audio downloads
+benchmark_comia2025_isolated/dataset_9000.npz
+benchmark_comia2025_isolated/download/
+benchmark_comia2025_isolated/ondevice_eval_900_cache.jsonl
+
+# Reference PDFs & draft/auxiliary docs
+papers/
+BAI_BAO_KHOA_HOC_EDGEAI_COMIA2025.docx
+BAI_BAO_KHOA_HOC_EDGE_KWS_ESP32S3_FINAL.docx
+BAI_BAO_KHOA_HOC_TIENG_VIET_EDGE_AI_ESP32S3*.docx
+Bai_Giang_Nhan_Dien_Am_Thanh_TinyML.docx
+CAM_NANG_HIEU_VA_BAO_CAO_BAI_BAO_EDGE_KWS_ESP32S3.docx
+EdgeAI_Tutorial.docx
+Huong_Dan_Nhan_Dien_Giong_Noi_ESP32S3.docx
+KHOA_HOC_EDGE_AI.md
+benchmark_comia2025_isolated/*.docx

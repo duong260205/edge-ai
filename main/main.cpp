@@ -60,7 +60,11 @@ static const char *TAG = "camera_http_server";
 
 // WiFi credentials - CHANGE THESE
 #define WIFI_SSID "P404"
-#define WIFI_PASS "12344321"
+#define WIFI_PASS "domixi120"
+
+// Fallback SoftAP credentials (khi khong ket noi duoc router hoac router la 5GHz)
+#define SOFTAP_SSID "ESP32-EDGE-AI"
+#define SOFTAP_PASS "12345678"
 
 // PIN bao mat cho cac endpoint nhay cam (enroll/delete/reset/voice)
 // GUI len bang header "X-Admin-Pin: <pin>" hoac query param "?pin=<pin>"
@@ -181,11 +185,17 @@ static const char* index_html = "<!DOCTYPE html>"
 "</head>"
 "<body>"
 "<div class='container'>"
-"<h1>Face Recognition Camera</h1>"
-"<p><a href='/recognition' target='_blank' style='color: #2196F3; text-decoration: none;'>Open Live Recognition Stream</a></p>"
+"<h1>Face Recognition & Edge AI Control</h1>"
+"<p style='margin: 12px 0; display: flex; gap: 8px; flex-wrap: wrap;'>"
+"<a href='/stream' target='_blank' style='background:#4CAF50;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none;font-size:13px;'>📹 Live Stream</a>"
+"<a href='/recognition' target='_blank' style='background:#2196F3;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none;font-size:13px;'>👤 Face Recognition</a>"
+"<a href='/voice' target='_blank' style='background:#9c27b0;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none;font-size:13px;'>🎙️ Voice Auth</a>"
+"<a href='/benchmark?runs=10' target='_blank' style='background:#ff9800;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none;font-size:13px;'>⚡ COMIA Benchmark</a>"
+"<a href='/status' target='_blank' style='background:#607d8b;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none;font-size:13px;'>ℹ️ System Status</a>"
+"</p>"
 "<div class='video-container'>"
 "<img id='snapshot' style='display:none'>"
-"<div id='placeholder' class='placeholder'>Click 'Capture Photo' to take a snapshot</div>"
+"<div id='placeholder' class='placeholder'>Click 'Capture Photo' below to take a snapshot from camera</div>"
 "</div>"
 "<div class='controls'>"
 "<button class='btn-capture' onclick='capturePhoto()'>Capture Photo</button>"
@@ -314,18 +324,54 @@ static const char* index_html = "<!DOCTYPE html>"
 "</html>";
 
 // WiFi event handler
+static int s_retry_num = 0;
+static bool s_sta_connected = false;
+
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        s_retry_num = 0;
         esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGI(TAG, "Disconnected from AP, retrying...");
-        esp_wifi_connect();
+        if (s_retry_num < 10) {
+            s_retry_num++;
+            ESP_LOGW(TAG, "Disconnected from AP, retrying (%d/10)...", s_retry_num);
+            esp_wifi_connect();
+        } else {
+            ESP_LOGE(TAG, "Failed to connect to AP after 10 attempts.");
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        s_sta_connected = true;
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED) {
+        wifi_event_ap_staconnected_t* event = (wifi_event_ap_staconnected_t*) event_data;
+        ESP_LOGI(TAG, "A station joined ESP32 SoftAP, AID=%d", event->aid);
     }
+}
+
+// Chuyen sang phat SoftAP neu STA khong ket noi duoc
+void wifi_start_softap_fallback(void)
+{
+    ESP_LOGW(TAG, "=== SWITCHING TO FALLBACK SOFT-AP MODE ===");
+    esp_netif_create_default_wifi_ap();
+
+    wifi_config_t ap_config = {};
+    strcpy((char*)ap_config.ap.ssid, SOFTAP_SSID);
+    strcpy((char*)ap_config.ap.password, SOFTAP_PASS);
+    ap_config.ap.ssid_len = strlen(SOFTAP_SSID);
+    ap_config.ap.channel = 1;
+    ap_config.ap.max_connection = 4;
+    ap_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    if (strlen(SOFTAP_PASS) == 0) {
+        ap_config.ap.authmode = WIFI_AUTH_OPEN;
+    }
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+    ESP_LOGI(TAG, "SoftAP Started! SSID: [%s], Pass: [%s]", SOFTAP_SSID, SOFTAP_PASS);
+    ESP_LOGI(TAG, "Web server IP on SoftAP: 192.168.4.1");
 }
 
 // Initialize WiFi
@@ -352,6 +398,9 @@ void wifi_init_sta(void)
     wifi_config_t wifi_config = {};
     strcpy((char*)wifi_config.sta.ssid, WIFI_SSID);
     strcpy((char*)wifi_config.sta.password, WIFI_PASS);
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.sta.pmf_cfg.capable = true;
+    wifi_config.sta.pmf_cfg.required = false;
     
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
@@ -1107,7 +1156,9 @@ void start_camera_server(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.ctrl_port = 32768;
-    config.max_uri_handlers = 16;
+    config.max_uri_handlers = 32;
+    config.recv_wait_timeout = 30;
+    config.send_wait_timeout = 30;
 
     httpd_uri_t index_uri = {
         .uri = "/",
@@ -1522,23 +1573,32 @@ extern "C" void app_main(void)
     esp_netif_ip_info_t ip_info = {};
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     int retry = 0;
-    while ((netif == NULL || esp_netif_get_ip_info(netif, &ip_info) != ESP_OK || ip_info.ip.addr == 0) && retry < 40) {
+    while ((netif == NULL || esp_netif_get_ip_info(netif, &ip_info) != ESP_OK || ip_info.ip.addr == 0) && retry < 20) {
         vTaskDelay(pdMS_TO_TICKS(500));
         retry++;
         netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     }
     if (ip_info.ip.addr != 0) {
         sys_status.wifi_connected = true;
-    }    ESP_LOGI(TAG, "Initializing camera...");
-    if (init_camera() != ESP_OK) {
-        ESP_LOGE(TAG, "Camera init failed");
-        return;
+        ESP_LOGI(TAG, "Connected to WiFi! IP: " IPSTR, IP2STR(&ip_info.ip));
+    } else {
+        ESP_LOGW(TAG, "Could not connect to '%s' (Timeout 10s). Starting SoftAP mode...", WIFI_SSID);
+        wifi_start_softap_fallback();
+        sys_status.wifi_connected = true; // Cho phép HTTP Server chạy trên SoftAP
     }
-    sys_status.camera_ok = true;
 
-    ESP_LOGI(TAG, "Initializing face recognition...");
-    face_recognition_init();
-    sys_status.face_recognition_ok = true;
+    ESP_LOGI(TAG, "Initializing camera...");
+    if (init_camera() != ESP_OK) {
+        ESP_LOGE(TAG, "Camera init failed! Continuing without camera...");
+        sys_status.camera_ok = false;
+    } else {
+        sys_status.camera_ok = true;
+        ESP_LOGI(TAG, "Initializing face recognition...");
+        face_recognition_init();
+        sys_status.face_recognition_ok = true;
+        // Start face recognition task only if camera is OK
+        xTaskCreate(face_recognition_task, "face_rec_task", 8192, NULL, 5, NULL);
+    }
 
     ESP_LOGI(TAG, "Initializing WS2812 LED...");
     led_init();
@@ -1550,7 +1610,6 @@ extern "C" void app_main(void)
     servo_close_door(); // Start with door closed
 
     // Start the background tasks
-    xTaskCreate(face_recognition_task, "face_rec_task", 8192, NULL, 5, NULL);
     xTaskCreate(state_machine_task, "state_machine", 4096, NULL, 6, NULL);
 
     // Start voice auth task only if audio is ready

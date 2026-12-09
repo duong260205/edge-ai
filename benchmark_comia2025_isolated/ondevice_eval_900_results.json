@@ -1,0 +1,97 @@
+{
+  "timestamp": "2026-12-03T19:38:03+0700",
+  "device_url": "http://192.168.1.14",
+  "num_samples": 900,
+  "classes": [
+    "backward",
+    "forward",
+    "left",
+    "right",
+    "stop",
+    "noise"
+  ],
+  "model_bytes": 41320,
+  "arena_used_bytes": 31032,
+  "dsp_feature_max_abs_diff_first5": 2.562999725341797e-05,
+  "classification": {
+    "correct": 845,
+    "total": 900,
+    "accuracy": 93.88888888888889,
+    "precision": 94.68111225943065,
+    "recall": 93.8888888888889,
+    "f1": 93.96314700311372,
+    "auc": 99.7214074074074,
+    "confusion_matrix": [
+      [
+        135,
+        2,
+        12,
+        0,
+        1,
+        0
+      ],
+      [
+        2,
+        140,
+        6,
+        0,
+        2,
+        0
+      ],
+      [
+        2,
+        0,
+        147,
+        0,
+        0,
+        1
+      ],
+      [
+        2,
+        0,
+        21,
+        125,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        148,
+        1
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        150
+      ]
+    ]
+  },
+  "delta_accuracy_vs_float32_pct": 0.11111111111110006,
+  "delta_accuracy_vs_pc_tflite_int8_pct": 0.0,
+  "timing_ms": {
+    "dsp_mean": 16.708865555555555,
+    "dsp_std": 0.1445104945524804,
+    "dsp_pct_of_total": 60.86390931483404,
+    "infer_mean": 10.743964444444444,
+    "infer_std": 0.12888481878631108,
+    "infer_pct_of_total": 39.136090685165954,
+    "total_mean": 27.45283,
+    "total_p95": 27.70745,
+    "cpu_load_pct_per_1s": 2.7452829999999997,
+    "efficiency_eta_pct_per_ms": 3.4200076600076894
+  },
+  "per_class_correct_of_150": {
+    "backward": 135,
+    "forward": 140,
+    "left": 147,
+    "right": 125,
+    "stop": 148,
+    "noise": 150
+  }
+}

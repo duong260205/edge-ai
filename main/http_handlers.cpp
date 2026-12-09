@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "benchmark_ondevice.h"
 #include "esp_system.h"
 #include "esp_log.h"
 #include "esp_http_server.h"
@@ -934,6 +935,11 @@ static esp_err_t status_handler(httpd_req_t *req)
 // Register all voice + status HTTP handlers onto an existing server handle
 // ---------------------------------------------------------------------------
 
+// Forward declaration cho benchmark & eval handlers (định nghĩa bên dưới register)
+static esp_err_t benchmark_handler(httpd_req_t* req);
+static esp_err_t eval_kws_handler(httpd_req_t* req);
+static esp_err_t eval_kws_reset_handler(httpd_req_t* req);
+
 void register_voice_httpd_handlers(httpd_handle_t server)
 {
     if (server == NULL) {
@@ -943,6 +949,13 @@ void register_voice_httpd_handlers(httpd_handle_t server)
 
     httpd_uri_t voice_page_uri = {
         .uri = "/voice",
+        .method = HTTP_GET,
+        .handler = voice_page_handler,
+        .user_ctx = NULL
+    };
+
+    httpd_uri_t voice_page_alias_uri = {
+        .uri = "/voice/page",
         .method = HTTP_GET,
         .handler = voice_page_handler,
         .user_ctx = NULL
@@ -1000,6 +1013,7 @@ void register_voice_httpd_handlers(httpd_handle_t server)
     ESP_LOGI(TAG, "Registering voice / status HTTP handlers...");
 
     httpd_register_uri_handler(server, &voice_page_uri);
+    httpd_register_uri_handler(server, &voice_page_alias_uri);
     httpd_register_uri_handler(server, &status_uri);
     httpd_register_uri_handler(server, &voice_enroll_uri);
     httpd_register_uri_handler(server, &voice_verify_uri);
@@ -1008,5 +1022,188 @@ void register_voice_httpd_handlers(httpd_handle_t server)
     httpd_register_uri_handler(server, &voice_settings_get_uri);
     httpd_register_uri_handler(server, &voice_settings_post_uri);
 
+    httpd_uri_t benchmark_uri = {
+        .uri     = "/benchmark",
+        .method  = HTTP_GET,
+        .handler = benchmark_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(server, &benchmark_uri);
+
+    httpd_uri_t eval_kws_uri = {
+        .uri      = "/eval_kws",
+        .method   = HTTP_POST,
+        .handler  = eval_kws_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(server, &eval_kws_uri);
+
+    httpd_uri_t eval_kws_reset_uri = {
+        .uri      = "/eval_kws_reset",
+        .method   = HTTP_GET,
+        .handler  = eval_kws_reset_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(server, &eval_kws_reset_uri);
+
     ESP_LOGI(TAG, "Voice / status HTTP handlers registered successfully");
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark handler (GET /benchmark)
+// ---------------------------------------------------------------------------
+
+static esp_err_t benchmark_handler(httpd_req_t* req)
+{
+    // Lấy tham số ?runs=N (mặc định 10)
+    char num_buf[32] = {0};
+    int num_runs = 10;
+    if (httpd_req_get_url_query_str(req, num_buf, sizeof(num_buf)) == ESP_OK) {
+        char val[16] = {0};
+        if (httpd_query_key_value(num_buf, "runs", val, sizeof(val)) == ESP_OK) {
+            num_runs = atoi(val);
+            if (num_runs < 1)  num_runs = 1;
+            if (num_runs > 50) num_runs = 50;
+        }
+    }
+
+    // 4096 bytes đủ chứa JSON 3 nhánh
+    char* json = (char*)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM);
+    if (!json) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"error\":\"PSRAM alloc failed for JSON buffer\"}");
+        return ESP_OK;
+    }
+
+    benchmark_result_t result = {};
+    ESP_LOGI("BM_HANDLER", "Starting on-device benchmark (num_runs=%d)...", num_runs);
+    benchmark_ondevice_run(num_runs, &result);
+
+    int len = benchmark_ondevice_to_json(&result, json, 4096);
+    ESP_LOGI("BM_HANDLER", "Benchmark done. JSON len=%d", len);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, json);
+
+    heap_caps_free(json);
+    return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------
+// Eval KWS handlers: POST /eval_kws (32.000B int16[16000]) & GET /eval_kws_reset
+// ---------------------------------------------------------------------------
+static int16_t* s_eval_rx_buf = nullptr;
+static constexpr int kEvalAudioBytes = 16000 * sizeof(int16_t);
+
+static esp_err_t eval_kws_handler(httpd_req_t* req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    if (req->content_len != kEvalAudioBytes) {
+        char err[96];
+        snprintf(err, sizeof(err), "{\"ok\":false,\"error\":\"Expected %d bytes, got %d\"}",
+                 kEvalAudioBytes, req->content_len);
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, err);
+        return ESP_OK;
+    }
+
+    if (!s_eval_rx_buf) {
+        s_eval_rx_buf = (int16_t*)heap_caps_malloc(kEvalAudioBytes, MALLOC_CAP_SPIRAM);
+        if (!s_eval_rx_buf) {
+            httpd_resp_set_status(req, "500 Internal Server Error");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"PSRAM alloc failed for rx buffer\"}");
+            return ESP_OK;
+        }
+    }
+
+    int total_rx = 0;
+    int retries = 0;
+    char* dst = (char*)s_eval_rx_buf;
+    while (total_rx < kEvalAudioBytes) {
+        int r = httpd_req_recv(req, dst + total_rx, kEvalAudioBytes - total_rx);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++retries > 10) {
+                httpd_resp_set_status(req, "408 Request Timeout");
+                httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"Receive timeout\"}");
+                return ESP_FAIL;
+            }
+            continue;
+        }
+        if (r <= 0) {
+            httpd_resp_set_status(req, "500 Internal Server Error");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"Socket read error\"}");
+            return ESP_FAIL;
+        }
+        total_rx += r;
+        retries = 0;
+    }
+
+    bool debug_feat = false;
+    char qbuf[64] = {0};
+    if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
+        char v[8] = {0};
+        if (httpd_query_key_value(qbuf, "debug_feat", v, sizeof(v)) == ESP_OK && v[0] == '1') {
+            debug_feat = true;
+        }
+    }
+
+    eval_kws_sample_result_t res = {};
+    if (!eval_kws_run_sample(s_eval_rx_buf, 16000, &res)) {
+        char err[160];
+        snprintf(err, sizeof(err), "{\"ok\":false,\"error\":\"%s\"}", res.error);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_sendstr(req, err);
+        return ESP_OK;
+    }
+
+    char* resp = (char*)heap_caps_malloc(1024, MALLOC_CAP_SPIRAM);
+    if (!resp) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"Resp buffer alloc failed\"}");
+        return ESP_OK;
+    }
+
+    int n = snprintf(resp, 1024,
+        "{\"ok\":true,\"model_bytes\":%lu,\"arena_used_bytes\":%lu,"
+        "\"dsp_us\":%lld,\"infer_us\":%lld,\"pred\":%d,"
+        "\"probs\":[%.6f,%.6f,%.6f,%.6f,%.6f,%.6f],"
+        "\"int8_raw\":[%d,%d,%d,%d,%d,%d]",
+        (unsigned long)res.model_bytes,
+        (unsigned long)res.arena_used_bytes,
+        (long long)res.dsp_us,
+        (long long)res.infer_us,
+        res.pred_class,
+        res.probs[0], res.probs[1], res.probs[2],
+        res.probs[3], res.probs[4], res.probs[5],
+        (int)res.int8_raw[0], (int)res.int8_raw[1], (int)res.int8_raw[2],
+        (int)res.int8_raw[3], (int)res.int8_raw[4], (int)res.int8_raw[5]);
+
+    if (debug_feat && n < 800) {
+        n += snprintf(resp + n, 1024 - n, ",\"feat_first20\":[");
+        for (int k = 0; k < 20 && n < 1000; ++k) {
+            n += snprintf(resp + n, 1024 - n, "%s%.5f", k > 0 ? "," : "", res.feat_first20[k]);
+        }
+        n += snprintf(resp + n, 1024 - n, "]");
+    }
+    snprintf(resp + n, 1024 - n, "}");
+
+    httpd_resp_sendstr(req, resp);
+    heap_caps_free(resp);
+    return ESP_OK;
+}
+
+static esp_err_t eval_kws_reset_handler(httpd_req_t* req)
+{
+    eval_kws_reset();
+    if (s_eval_rx_buf) {
+        heap_caps_free(s_eval_rx_buf);
+        s_eval_rx_buf = nullptr;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, "{\"ok\":true,\"reset\":true}");
+    return ESP_OK;
 }
